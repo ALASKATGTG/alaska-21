@@ -36,6 +36,8 @@ export default function App() {
   const [adjustAmount, setAdjustAmount] = useState('100');
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [roomCode, setRoomCode] = useState('');
+  const [joiningByCode, setJoiningByCode] = useState(false);
   const [error, setError] = useState('');
   const [activeRoom, setActiveRoom] = useState<Room | null>(null);
   const [game, setGame] = useState<Game | null>(null);
@@ -138,6 +140,28 @@ export default function App() {
       setWaiting(!data.game);
     } catch (e: any) {
       setError('Не удалось войти: ' + e.message);
+    }
+  }
+
+  async function joinByCode() {
+    const code = roomCode.trim().toUpperCase();
+    if (!code || joiningByCode) return;
+    setJoiningByCode(true);
+    setError('');
+    try {
+      const data = await request('/api/rooms/' + encodeURIComponent(code) + '/join', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player_id: playerId, player_name: name })
+      });
+      setRoomCode('');
+      setRooms(old => [data.room, ...old.filter(room => room.id !== data.room.id)]);
+      setActiveRoom(data.room);
+      setGame(data.game || null);
+      setWaiting(!data.game);
+    } catch (e: any) {
+      setError('Не удалось подключиться по коду. Проверь код комнаты: ' + e.message);
+    } finally {
+      setJoiningByCode(false);
     }
   }
 
@@ -297,6 +321,15 @@ export default function App() {
     <section className="section-head"><div><div className="eyebrow">LIVE TABLES</div><h2>Быстрые комнаты</h2></div><span className="live"><i/> LIVE</span></section>
     <div className="room-grid">{['10 очков','20 очков','30 очков'].map((v,i)=><button type="button" className="room-tile" key={v} disabled={creating} onClick={() => createRoom(['10','20','30'][i])}><span className="room-icon">♠</span><b>{v}</b><small>Бесплатная игра</small><span className="plus">＋</span></button>)}</div>
     <button className="custom" disabled={creating} onClick={() => createRoom('custom')}><span>＋</span><div><b>{creating ? 'Создаём комнату…' : 'Создать свою комнату'}</b><small>Пригласи второго игрока за стол</small></div><strong>→</strong></button>
+    <section className="join-code-panel">
+      <div className="eyebrow">PRIVATE TABLE</div>
+      <h2>Войти по коду комнаты</h2>
+      <p>Попроси у создателя комнаты код и введи его здесь.</p>
+      <div className="join-code-controls">
+        <input aria-label="Код комнаты" value={roomCode} onChange={e => setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))} placeholder="Например, A1B2C3D4" maxLength={8} />
+        <button type="button" className="join" disabled={joiningByCode || roomCode.trim().length < 4} onClick={joinByCode}>{joiningByCode ? 'Входим…' : 'Подключиться'}</button>
+      </div>
+    </section>
     <section className="section-head"><div><div className="eyebrow">OPEN NOW</div><h2>Открытые столы</h2></div><span className="count">{rooms.length} комнат</span></section>
     {loading ? <div className="empty">Загружаем комнаты…</div> : rooms.length ? rooms.map(room=><div className="room-row" key={room.id}><div className="room-avatar">♣</div><div className="room-info"><b>{room.title}</b><small>{room.players}/{room.max_players} игроков · {room.status}</small></div><button type="button" className="join" onClick={() => joinRoom(room)}>Войти</button></div>) : <div className="empty">Пока нет открытых комнат. Создай первую!</div>}
     {error && <div className="error" role="status">{error}</div>}
