@@ -64,7 +64,14 @@ export default function App() {
     tg?.expand();
     const user = tg?.initDataUnsafe?.user;
     if (user?.first_name) setName(user.first_name);
-    request('/api/profile?player_id=' + encodeURIComponent(getPlayerId())).then(data => setPoints(data.balance ?? 1000)).catch(() => {});
+    const refreshProfile = () => {
+      request('/api/profile?player_id=' + encodeURIComponent(getPlayerId()))
+        .then(data => setPoints(data.balance ?? 1000))
+        .catch(() => {});
+    };
+    refreshProfile();
+    // Обновляем баланс и в лобби, даже если игрок не находится за игровым столом.
+    const profileTimer = window.setInterval(refreshProfile, 2500);
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
     let stopped = false;
@@ -83,7 +90,7 @@ export default function App() {
       } catch { /* HTTP fallback */ }
     };
     connect();
-    return () => { stopped = true; if (reconnectTimer) window.clearTimeout(reconnectTimer); socket?.close(); };
+    return () => { stopped = true; window.clearInterval(profileTimer); if (reconnectTimer) window.clearTimeout(reconnectTimer); socket?.close(); };
   }, []);
 
   useEffect(() => {
@@ -214,11 +221,12 @@ export default function App() {
     setAdminBusy(true);
     setError('');
     try {
-      await request('/api/admin/balance', {
+      const result = await request('/api/admin/balance', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Password': adminPassword },
         body: JSON.stringify({ player_id: adjustPlayerId.trim(), amount: Number(adjustAmount) })
       });
-      setError('Баланс игрока обновлён.');
+      setError('Баланс обновлён. ID: ' + result.player_id + ' · Новый баланс: ' + Number(result.balance).toLocaleString('ru-RU') + ' демо-очков.');
+      if (result.player_id === playerId) setPoints(result.balance);
       const stats = await request('/api/admin/stats', { headers: { 'X-Admin-Password': adminPassword } });
       setAdminStats(stats);
     } catch (e: any) {
