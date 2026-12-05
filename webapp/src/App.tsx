@@ -52,8 +52,13 @@ export default function App() {
   async function request(path: string, options?: RequestInit) {
     const response = await fetch(API + path, options);
     if (!response.ok) {
-      const detail = await response.text();
-      throw new Error('HTTP ' + response.status + (detail ? ': ' + detail.slice(0, 160) : ''));
+      const raw = await response.text();
+      let detail = raw;
+      try {
+        const parsed = JSON.parse(raw);
+        detail = parsed.detail || parsed.message || raw;
+      } catch { /* response is plain text */ }
+      throw new Error('HTTP ' + response.status + (detail ? ': ' + String(detail).slice(0, 220) : ''));
     }
     return response.json();
   }
@@ -75,9 +80,13 @@ export default function App() {
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
     let stopped = false;
-    request('/api/rooms').then(data => setRooms(data.rooms || []))
+    const refreshRooms = () => request('/api/rooms')
+      .then(data => setRooms(data.rooms || []))
       .catch(e => setError('Не удалось загрузить комнаты: ' + e.message))
       .finally(() => setLoading(false));
+    refreshRooms();
+    // HTTP refresh is a fallback for Telegram clients or networks that block WebSockets.
+    const roomsTimer = window.setInterval(refreshRooms, 4000);
     const connect = () => {
       if (stopped) return;
       try {
@@ -90,7 +99,7 @@ export default function App() {
       } catch { /* HTTP fallback */ }
     };
     connect();
-    return () => { stopped = true; window.clearInterval(profileTimer); if (reconnectTimer) window.clearTimeout(reconnectTimer); socket?.close(); };
+    return () => { stopped = true; window.clearInterval(profileTimer); window.clearInterval(roomsTimer); if (reconnectTimer) window.clearTimeout(reconnectTimer); socket?.close(); };
   }, []);
 
   useEffect(() => {
@@ -276,7 +285,7 @@ export default function App() {
       <section className="table-panel">
         <div className="eyebrow">ИГРОВОЙ СТОЛ · {activeRoom.id} · РАУНД {game?.round ?? 1}</div>
         <h1>{activeRoom.title}</h1>
-        {waiting || !game ? <div className="waiting-panel"><div className="waiting-spinner">♠</div><h2>Ожидаем второго игрока</h2><p>Отправь другу ссылку на мини-приложение. Когда он войдёт в эту комнату, партия начнётся автоматически.</p><div className="room-code">КОД КОМНАТЫ <b>{activeRoom.id}</b></div></div> : <>
+        {waiting || !game ? <div className="waiting-panel"><div className="waiting-spinner">♠</div><h2>Ожидаем второго игрока</h2><p>Отправь другу ссылку на мини-приложение. Когда он войдёт в эту комнату, партия начнётся автоматически.</p><div className="room-code">КОД КОМНАТЫ <b>{activeRoom.id}</b></div><button type="button" className="copy-room-code" onClick={async () => { try { await navigator.clipboard.writeText(activeRoom.id); setError('Код комнаты скопирован. Отправь его другу.'); } catch { window.prompt('Скопируй код комнаты:', activeRoom.id); } }}>Скопировать код</button><p className="room-share-hint">Другу нужно открыть ALASKA 21, вставить этот код в поле «Войти по коду комнаты» и нажать «Подключиться».</p></div> : <>
           <div className="game-status">{game.status === 'playing' ? (game.your_turn ? 'ВАШ ХОД' : 'ХОД СОПЕРНИКА') : 'ПАРТИЯ ЗАВЕРШЕНА'}</div>
           <div className="player-panel"><div className="player-heading"><b>{opponent?.name || 'Соперник'}</b><span>{opponent?.stood ? 'Остановился' : 'В игре'}</span></div><div className="cards-hand">{Array.from({ length: opponent?.card_count || 0 }).map((_, i) => <div className="playing-card hidden-card" key={i}>A<span>♠</span></div>)}</div><small>Карт: {opponent?.card_count || 0}</small></div>
           <div className="table-divider"><span>ALASKA 21</span></div>
