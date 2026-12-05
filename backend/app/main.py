@@ -439,6 +439,7 @@ async def request_rematch(room_id: str, body: RematchRequest):
     if pool:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                await conn.fetchrow("SELECT room_id FROM game_room_games WHERE room_id=$1 FOR UPDATE", room_id)
                 state = await load_game(conn, room_id)
                 if not state:
                     raise HTTPException(404, "Партия не найдена")
