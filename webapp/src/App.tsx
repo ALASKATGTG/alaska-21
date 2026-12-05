@@ -1,24 +1,62 @@
 import { useEffect, useState } from 'react';
 
-declare global { interface Window { Telegram?: { WebApp?: { ready: () => void; expand: () => void; initData: string; initDataUnsafe?: { user?: { id: number; first_name: string; username?: string; photo_url?: string } } } } } }
+declare global {
+  interface Window {
+    Telegram?: {
+      WebApp?: {
+        ready: () => void;
+        expand: () => void;
+        initData: string;
+        initDataUnsafe?: { user?: { id: number; first_name: string; username?: string } };
+      };
+    };
+  }
+}
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 const WS = API.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
 type Room = { id: string; title: string; mode: string; players: number; max_players: number; status: string };
+type GamePlayer = { player_id: string; name: string; cards: string[]; card_count: number; score: number | null; stood: boolean; is_you: boolean };
+type Game = { status: string; players: GamePlayer[]; current_turn: string | null; your_turn: boolean; winner: string | null; message: string };
+function getPlayerId() {
+  let id = localStorage.getItem('alaska21_player_id');
+  if (!id) {
+    id = window.crypto?.randomUUID?.() || ('p_' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+    localStorage.setItem('alaska21_player_id', id);
+  }
+  return id;
+}
 export default function App() {
-  const [rooms,setRooms] = useState<Room[]>([]);
-  const [name,setName] = useState('Игрок');
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [name, setName] = useState('Игрок');
   const [points] = useState(1000);
-  const [loading,setLoading] = useState(true);
-  const [creating,setCreating] = useState(false);
-  const [error,setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState('');
+  const [activeRoom, setActiveRoom] = useState<Room | null>(null);
+  const [game, setGame] = useState<Game | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const playerId = getPlayerId();
+
+  async function request(path: string, options?: RequestInit) {
+    const response = await fetch(API + path, options);
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error('HTTP ' + response.status + (detail ? ': ' + detail.slice(0, 160) : ''));
+    }
+    return response.json();
+  }
+
   useEffect(() => {
-    const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
-    const user = tg?.initDataUnsafe?.user; if (user?.first_name) setName(user.first_name);
+    const tg = window.Telegram?.WebApp;
+    tg?.ready();
+    tg?.expand();
+    const user = tg?.initDataUnsafe?.user;
+    if (user?.first_name) setName(user.first_name);
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
     let stopped = false;
-    fetch(API + '/api/rooms').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(data => setRooms(data.rooms || [])).catch(e => setError('Не удалось загрузить комнаты: ' + (e?.message || 'ошибка сети')))
+    request('/api/rooms').then(data => setRooms(data.rooms || []))
+      .catch(e => setError('Не удалось загрузить комнаты: ' + e.message))
       .finally(() => setLoading(false));
     const connect = () => {
       if (stopped) return;
@@ -29,40 +67,123 @@ export default function App() {
         };
         socket.onclose = () => { if (!stopped) reconnectTimer = window.setTimeout(connect, 2500); };
         socket.onerror = () => socket?.close();
-      } catch { /* HTTP API remains available without live updates */ }
+      } catch { /* HTTP fallback */ }
     };
     connect();
     return () => { stopped = true; if (reconnectTimer) window.clearTimeout(reconnectTimer); socket?.close(); };
   }, []);
+
+  useEffect(() => {
+    if (!activeRoom) return;
+    let stopped = false;
+    const refresh = async () => {
+      try {
+        const data = await request('/api/rooms/' + activeRoom.id + '/game?player_id=' + encodeURIComponent(playerId));
+        if (stopped) return;
+        setWaiting(Boolean(data.waiting || !data.game));
+        if (data.game) setGame(data.game);
+      } catch (e: any) {
+        if (!stopped) setError('Не удалось обновить партию: ' + e.message);
+      }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 1800);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [activeRoom?.id, playerId]);
+
   async function createRoom(mode: string) {
     if (creating) return;
-    setError('');
     setCreating(true);
+    setError('');
     try {
-      const r = await fetch(API + '/api/rooms', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title: mode === 'custom' ? 'Своя комната' : 'Быстрая игра', mode, max_players:2}) });
-      if (!r.ok) {
-        const detail = await r.text();
-        throw new Error('HTTP ' + r.status + (detail ? ': ' + detail.slice(0, 180) : ''));
-      }
-      const data = await r.json();
-      if (!data.room) throw new Error('Сервер не вернул созданную комнату');
+      const data = await request('/api/rooms', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: mode === 'custom' ? 'Своя комната' : 'Быстрая игра',
+          mode, max_players: 2, player_id: playerId, player_name: name
+        })
+      });
       setRooms(old => [data.room, ...old.filter(room => room.id !== data.room.id)]);
-      setError('Комната создана. Ожидает второго игрока.');
+      setGame(null);
+      setWaiting(true);
+      setActiveRoom(data.room);
     } catch (e: any) {
-      setError('Не удалось создать комнату. ' + (e?.message || 'Проверь адрес API и деплой Backend.'));
+      setError('Не удалось создать комнату. ' + e.message);
     } finally {
       setCreating(false);
     }
   }
+
+  async function joinRoom(room: Room) {
+    setError('');
+    try {
+      const data = await request('/api/rooms/' + room.id + '/join', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player_id: playerId, player_name: name })
+      });
+      setActiveRoom(data.room);
+      setGame(data.game || null);
+      setWaiting(!data.game);
+    } catch (e: any) {
+      setError('Не удалось войти: ' + e.message);
+    }
+  }
+
+  async function act(action: 'hit' | 'stand') {
+    if (!activeRoom || !game?.your_turn) return;
+    setError('');
+    try {
+      const data = await request('/api/rooms/' + activeRoom.id + '/action', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player_id: playerId, action })
+      });
+      setGame(data.game);
+    } catch (e: any) {
+      setError('Не удалось выполнить ход: ' + e.message);
+    }
+  }
+
+  function leaveTable() {
+    setActiveRoom(null);
+    setGame(null);
+    setWaiting(false);
+    setError('');
+    request('/api/rooms').then(data => setRooms(data.rooms || [])).catch(() => {});
+  }
+
+  if (activeRoom) {
+    const me = game?.players.find(p => p.is_you);
+    const opponent = game?.players.find(p => !p.is_you);
+    return <main className="shell">
+      <header className="top"><div className="brand"><span className="mark">A</span><div><b>ALASKA <i>21</i></b><small>MULTIPLAYER CARD CLUB</small></div></div><div className="balance"><small>БЕСПЛАТНАЯ ИГРА</small><strong>✦ ДЕМО</strong></div></header>
+      <button className="back-button" onClick={leaveTable}>← Выйти к комнатам</button>
+      <section className="table-panel">
+        <div className="eyebrow">ИГРОВОЙ СТОЛ · {activeRoom.id}</div>
+        <h1>{activeRoom.title}</h1>
+        {waiting || !game ? <div className="waiting-panel"><div className="waiting-spinner">♠</div><h2>Ожидаем второго игрока</h2><p>Отправь другу ссылку на мини-приложение. Когда он войдёт в эту комнату, партия начнётся автоматически.</p><div className="room-code">КОД КОМНАТЫ <b>{activeRoom.id}</b></div></div> : <>
+          <div className="game-status">{game.status === 'playing' ? (game.your_turn ? 'ВАШ ХОД' : 'ХОД СОПЕРНИКА') : 'ПАРТИЯ ЗАВЕРШЕНА'}</div>
+          <div className="player-panel"><div className="player-heading"><b>{opponent?.name || 'Соперник'}</b><span>{opponent?.stood ? 'Остановился' : 'В игре'}</span></div><div className="cards-hand">{Array.from({ length: opponent?.card_count || 0 }).map((_, i) => <div className="playing-card hidden-card" key={i}>A<span>♠</span></div>)}</div><small>Карт: {opponent?.card_count || 0}</small></div>
+          <div className="table-divider"><span>ALASKA 21</span></div>
+          <div className="player-panel you-panel"><div className="player-heading"><b>{me?.name || 'Вы'} · Вы</b><strong>{me?.score ?? 0} очков</strong></div><div className="cards-hand">{(me?.cards || []).map((card, i) => <div className={'playing-card face-card ' + (card.includes('♥') || card.includes('♦') ? 'red-card' : '')} key={i}>{card.slice(0, -1)}<span>{card.slice(-1)}</span></div>)}</div><small>{me?.stood ? 'Вы завершили ход' : 'Ваши карты'}</small></div>
+          {game.message && <div className="game-message">{game.message}</div>}
+          {game.status === 'playing' ? <div className="game-actions"><button className="primary" disabled={!game.your_turn || me?.stood} onClick={() => act('hit')}>Взять карту</button><button className="secondary-action" disabled={!game.your_turn || me?.stood} onClick={() => act('stand')}>Хватит</button></div> : <button className="primary replay-button" onClick={leaveTable}>Вернуться к комнатам</button>}
+          <p className="rules-note">Цель — набрать 21 очко или максимально близкое значение, не превышая 21.</p>
+        </>}
+      </section>
+      {error && <div className="error">{error}</div>}
+      <footer>ALASKA 21 <span>ТОЛЬКО БЕСПЛАТНЫЕ ДЕМО-ОЧКИ</span></footer>
+    </main>;
+  }
+
   return <main className="shell">
     <header className="top"><div className="brand"><span className="mark">A</span><div><b>ALASKA <i>21</i></b><small>MULTIPLAYER CARD CLUB</small></div></div><div className="balance"><small>ДЕМО-БАЛАНС</small><strong>✦ {points.toLocaleString('ru-RU')}</strong></div></header>
     <section className="welcome"><div className="eyebrow">WELCOME BACK</div><h1>Привет, {name}</h1><p>Твоя следующая партия начинается здесь.</p></section>
-    <section className="hero"><div className="hero-copy"><span className="pill">36 КАРТ · 2 ИГРОКА</span><h2>Проверь свою<br/><em>интуицию.</em></h2><p>Набери 21 очко. Не больше.</p><button type="button" className="primary" disabled={creating} onClick={() => createRoom('classic')}>{creating ? 'Создаём…' : 'Найти игру'} <span>↗</span></button></div><div className="cards" aria-hidden="true"><div className="playing-card card-back">A<span>♠</span></div><div className="playing-card card-front">K<span>♥</span></div></div></section>
-    <section className="section-head"><div><div className="eyebrow">LIVE TABLES</div><h2>Игровые комнаты</h2></div><span className="live"><i/> LIVE</span></section>
-    <div className="room-grid">{['10 очков','20 очков','30 очков'].map((v,i)=><button type="button" className="room-tile" key={v} disabled={creating} onClick={() => createRoom(['10','20','30'][i])}><span className="room-icon">♠</span><b>{v}</b><small>Быстрая комната</small><span className="plus">＋</span></button>)}</div>
-    <button type="button" className="custom" disabled={creating} onClick={() => createRoom('custom')}><span>＋</span><div><b>{creating ? 'Создаём комнату…' : 'Создать свою комнату'}</b><small>Настрой собственную игровую сессию</small></div><strong>→</strong></button>
+    <section className="hero"><div className="hero-copy"><span className="pill">36 КАРТ · 2 ИГРОКА</span><h2>Проверь свою<br/><em>интуицию.</em></h2><p>Набери 21 очко. Не больше.</p><button type="button" className="primary" disabled={creating} onClick={() => createRoom('classic')}>{creating ? 'Создаём…' : 'Создать игру'} <span>↗</span></button></div><div className="cards" aria-hidden="true"><div className="playing-card card-back">A<span>♠</span></div><div className="playing-card card-front">K<span>♥</span></div></div></section>
+    <section className="section-head"><div><div className="eyebrow">LIVE TABLES</div><h2>Быстрые комнаты</h2></div><span className="live"><i/> LIVE</span></section>
+    <div className="room-grid">{['10 очков','20 очков','30 очков'].map((v,i)=><button type="button" className="room-tile" key={v} disabled={creating} onClick={() => createRoom(['10','20','30'][i])}><span className="room-icon">♠</span><b>{v}</b><small>Бесплатная игра</small><span className="plus">＋</span></button>)}</div>
+    <button className="custom" disabled={creating} onClick={() => createRoom('custom')}><span>＋</span><div><b>{creating ? 'Создаём комнату…' : 'Создать свою комнату'}</b><small>Пригласи второго игрока за стол</small></div><strong>→</strong></button>
     <section className="section-head"><div><div className="eyebrow">OPEN NOW</div><h2>Открытые столы</h2></div><span className="count">{rooms.length} комнат</span></section>
-    {loading ? <div className="empty">Загружаем комнаты…</div> : rooms.length ? rooms.map(room=><div className="room-row" key={room.id}><div className="room-avatar">♣</div><div className="room-info"><b>{room.title}</b><small>{room.players}/{room.max_players} игроков · {room.status}</small></div><button type="button" className="join" onClick={()=>setError('Вход в игровой стол появится после реализации самой игровой партии.')}>Войти</button></div>) : <div className="empty">Пока нет открытых комнат. Создай первую!</div>}
+    {loading ? <div className="empty">Загружаем комнаты…</div> : rooms.length ? rooms.map(room=><div className="room-row" key={room.id}><div className="room-avatar">♣</div><div className="room-info"><b>{room.title}</b><small>{room.players}/{room.max_players} игроков · {room.status}</small></div><button type="button" className="join" onClick={() => joinRoom(room)}>Войти</button></div>) : <div className="empty">Пока нет открытых комнат. Создай первую!</div>}
     {error && <div className="error" role="status">{error}</div>}
     <footer>ALASKA 21 <span>ИГРАЙ ОТВЕТСТВЕННО · ДЕМО-ОЧКИ</span></footer>
   </main>;
