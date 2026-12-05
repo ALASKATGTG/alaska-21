@@ -242,7 +242,7 @@ export default function App() {
       <div className="eyebrow">ADMINISTRATION</div><h2>Управление ALASKA 21</h2>
       {adminReady && <div className="admin-stats">
         <b>Демо-статистика администратора</b>
-        <span>Условные начисления: ✦ {adminStats?.demo_points ?? 0}</span>
+        <span>Демо-показатель 10% за победы: ✦ {adminStats?.demo_points ?? 0}</span>
         <span>Побед: {adminStats?.wins ?? 0} · Игроков: {adminStats?.players ?? 0}</span>
         <small>Это только статистический показатель, не переводится с балансов игроков и не имеет денежной стоимости.</small>
       </div>}
@@ -264,7 +264,7 @@ export default function App() {
         <button className="admin-logout" onClick={() => { setAdminReady(false); setAdminPassword(''); setAdminRooms([]); setAdminStats(null); }}>Выйти из админ-панели</button>
       </>}
     </section>}
-    <section className="welcome"><div className="eyebrow">WELCOME BACK</div><h1>Привет, {name}</h1><p>Твоя следующая партия начинается здесь.</p></section>
+    <section className="welcome"><div className="eyebrow">WELCOME BACK</div><h1>Привет, {name}</h1><p>Твоя следующая партия начинается здесь.</p><small className="player-id">ID игрока: {playerId}</small></section>
     <section className="hero"><div className="hero-copy"><span className="pill">36 КАРТ · 2 ИГРОКА</span><h2>Проверь свою<br/><em>интуицию.</em></h2><p>Набери 21 очко. Не больше.</p><button type="button" className="primary" disabled={creating} onClick={() => createRoom('classic')}>{creating ? 'Создаём…' : 'Создать игру'} <span>↗</span></button></div><div className="cards" aria-hidden="true"><div className="playing-card card-back">A<span>♠</span></div><div className="playing-card card-front">K<span>♥</span></div></div></section>
     <section className="section-head"><div><div className="eyebrow">LIVE TABLES</div><h2>Быстрые комнаты</h2></div><span className="live"><i/> LIVE</span></section>
     <div className="room-grid">{['10 очков','20 очков','30 очков'].map((v,i)=><button type="button" className="room-tile" key={v} disabled={creating} onClick={() => createRoom(['10','20','30'][i])}><span className="room-icon">♠</span><b>{v}</b><small>Бесплатная игра</small><span className="plus">＋</span></button>)}</div>
