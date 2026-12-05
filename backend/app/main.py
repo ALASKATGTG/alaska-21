@@ -230,6 +230,12 @@ async def create_room(body: RoomCreate):
     if pool:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", body.player_id)
+                active = await conn.fetchval(
+                    "SELECT COUNT(*) FROM game_room_members m JOIN game_rooms r ON r.id=m.room_id "
+                    "WHERE m.player_id=$1 AND r.status IN ('Ожидание','Игра')", body.player_id)
+                if active:
+                    raise HTTPException(409, "У вас уже есть активная комната. Завершите игру или выйдите из неё.")
                 await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING", body.player_id)
                 await conn.execute("INSERT INTO game_rooms(id,title,mode,players,max_players,status,created_at) "
                                    "VALUES($1,$2,$3,1,2,'Ожидание',$4)",
@@ -370,6 +376,7 @@ async def game_action(room_id: str, body: GameAction):
                     if state.get("winner") and not state.get("settled"):
                         winner_id = state["winner"]
                         loser_id = next(pid for pid in state["order"] if pid != winner_id)
+                        await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000),($2,1000) ON CONFLICT DO NOTHING", winner_id, loser_id)
                         await conn.execute("UPDATE player_balances SET balance=balance+100, updated_at=NOW() WHERE player_id=$1", winner_id)
                         await conn.execute("UPDATE player_balances SET balance=GREATEST(0,balance-100), updated_at=NOW() WHERE player_id=$1", loser_id)
                         await conn.execute("UPDATE alaska_admin_demo_stats SET demo_points=demo_points+10, wins=wins+1 WHERE id=1")
