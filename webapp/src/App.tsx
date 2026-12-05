@@ -218,7 +218,16 @@ export default function App() {
     } finally { setAdminBusy(false); }
   }
 
-  function leaveTable() {
+  async function leaveTable() {
+    const room = activeRoom;
+    if (room) {
+      try {
+        await request('/api/rooms/' + room.id + '/leave', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ player_id: playerId })
+        });
+      } catch { /* the room may already have been deleted by an administrator */ }
+    }
     setActiveRoom(null);
     setGame(null);
     setWaiting(false);
