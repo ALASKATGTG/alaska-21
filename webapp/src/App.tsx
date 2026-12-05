@@ -18,13 +18,16 @@ type Room = { id: string; title: string; mode: string; players: number; max_play
 type GamePlayer = { player_id: string; name: string; cards: string[]; card_count: number; score: number | null; stood: boolean; is_you: boolean };
 type Game = { status: string; players: GamePlayer[]; current_turn: string | null; your_turn: boolean; winner: string | null; message: string; rematch_ready?: string[]; round?: number };
 function getPlayerId() {
-  const telegramId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
-  if (telegramId) return 'tg_' + telegramId;
+  // Keep IDs already issued by older versions so existing rooms and demo balances
+  // remain attached to the same player after the Telegram SDK is enabled.
   let id = localStorage.getItem('alaska21_player_id');
-  if (!id) {
-    id = window.crypto?.randomUUID?.() || ('p_' + Math.random().toString(36).slice(2) + Date.now().toString(36));
-    localStorage.setItem('alaska21_player_id', id);
-  }
+  if (id) return id;
+
+  const telegramId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+  id = telegramId
+    ? 'tg_' + telegramId
+    : (window.crypto?.randomUUID?.() || ('p_' + Math.random().toString(36).slice(2) + Date.now().toString(36)));
+  localStorage.setItem('alaska21_player_id', id);
   return id;
 }
 export default function App() {
