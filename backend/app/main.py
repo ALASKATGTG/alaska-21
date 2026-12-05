@@ -211,118 +211,167 @@ async def player_profile(player_id: str):
 
 @app.post("/api/rooms")
 async def create_room(body: RoomCreate):
-    if pool:
-        async with pool.acquire() as conn:
-            async with conn.transaction():
-                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", body.player_id)
-                active = await conn.fetchval(
-                    "SELECT COUNT(*) FROM game_room_members m JOIN game_rooms r ON r.id=m.room_id "
-                    "WHERE m.player_id=$1 AND r.status IN ('Ожидание','Игра')", body.player_id)
-                if active:
-                    raise HTTPException(409, "У вас уже есть активная комната. Завершите игру или выйдите из неё.")
-    else:
-        active = any(
-            room_id in rooms and rooms[room_id]["status"] in ("Ожидание", "Игра")
-            and any(m["player_id"] == body.player_id for m in members.get(room_id, []))
-            for room_id in rooms
-        )
-        if active:
-            raise HTTPException(409, "У вас уже есть активная комната. Завершите игру или выйдите из неё.")
     room_id = uuid4().hex[:8].upper()
     created_at = datetime.now(timezone.utc)
     room = {"id": room_id, "title": body.title, "mode": body.mode, "players": 1,
             "max_players": 2, "status": "Ожидание", "created_at": created_at.isoformat()}
+
     if pool:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                # Serialize room operations for this player. Old abandoned waiting
+                # rooms are closed so they cannot permanently block room creation.
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", body.player_id)
-                active = await conn.fetchval(
+                active_game = await conn.fetchval(
                     "SELECT COUNT(*) FROM game_room_members m JOIN game_rooms r ON r.id=m.room_id "
-                    "WHERE m.player_id=$1 AND r.status IN ('Ожидание','Игра')", body.player_id)
-                if active:
-                    raise HTTPException(409, "У вас уже есть активная комната. Завершите игру или выйдите из неё.")
-                await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING", body.player_id)
-                await conn.execute("INSERT INTO game_rooms(id,title,mode,players,max_players,status,created_at) "
-                                   "VALUES($1,$2,$3,1,2,'Ожидание',$4)",
-                                   room_id, body.title, body.mode, created_at)
-                await conn.execute("INSERT INTO game_room_members(room_id,player_id,player_name) VALUES($1,$2,$3)",
-                                   room_id, body.player_id, body.player_name)
+                    "WHERE m.player_id=$1 AND r.status='Игра'", body.player_id)
+                if active_game:
+                    raise HTTPException(409, "Вы уже участвуете в активной партии. Завершите её перед созданием новой комнаты.")
+                await conn.execute(
+                    "UPDATE game_rooms r SET status='Завершена' "
+                    "WHERE r.status='Ожидание' AND EXISTS "
+                    "(SELECT 1 FROM game_room_members m WHERE m.room_id=r.id AND m.player_id=$1)",
+                    body.player_id)
+                await conn.execute(
+                    "INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING",
+                    body.player_id)
+                await conn.execute(
+                    "INSERT INTO game_rooms(id,title,mode,players,max_players,status,created_at) "
+                    "VALUES($1,$2,$3,1,2,'Ожидание',$4)",
+                    room_id, body.title, body.mode, created_at)
+                await conn.execute(
+                    "INSERT INTO game_room_members(room_id,player_id,player_name) VALUES($1,$2,$3)",
+                    room_id, body.player_id, body.player_name)
     else:
+        active_game = any(
+            rooms[rid]["status"] == "Игра" and
+            any(m["player_id"] == body.player_id for m in members.get(rid, []))
+            for rid in rooms
+        )
+        if active_game:
+            raise HTTPException(409, "Вы уже участвуете в активной партии. Завершите её перед созданием новой комнаты.")
+        for rid, old_room in list(rooms.items()):
+            if old_room["status"] == "Ожидание" and any(
+                m["player_id"] == body.player_id for m in members.get(rid, [])
+            ):
+                old_room["status"] = "Завершена"
         player_balances.setdefault(body.player_id, 1000)
         rooms[room_id] = room
         members[room_id] = [{"player_id": body.player_id, "name": body.player_name}]
+
     await broadcast()
     return {"room": room, "player_id": body.player_id}
 
 
 @app.post("/api/rooms/{room_id}/join")
 async def join_room(room_id: str, body: JoinRoom):
+    room_id = room_id.strip().upper()
     if pool:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                # Lock by player first, then by room, to avoid races/deadlocks
+                # when the same player taps two different room invitations.
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", body.player_id)
                 row = await conn.fetchrow("SELECT * FROM game_rooms WHERE id=$1 FOR UPDATE", room_id)
                 if not row:
-                    raise HTTPException(404, "Комната не найдена")
-                existing = await conn.fetchrow("SELECT player_id FROM game_room_members WHERE room_id=$1 AND player_id=$2",
-                                                room_id, body.player_id)
+                    raise HTTPException(404, "Комната не найдена. Проверьте код и попробуйте ещё раз.")
+                existing = await conn.fetchrow(
+                    "SELECT player_id FROM game_room_members WHERE room_id=$1 AND player_id=$2",
+                    room_id, body.player_id)
                 if not existing and row["status"] != "Ожидание":
-                    raise HTTPException(409, "Партия уже началась")
-                if not existing and row["players"] >= 2:
-                    raise HTTPException(409, "Комната уже заполнена")
+                    raise HTTPException(409, "Эта комната уже закрыта или игра началась.")
+                if not existing and row["players"] >= row["max_players"]:
+                    raise HTTPException(409, "Комната уже заполнена.")
+
                 if not existing:
-                    active = await conn.fetchval(
+                    active_game = await conn.fetchval(
                         "SELECT COUNT(*) FROM game_room_members m JOIN game_rooms r ON r.id=m.room_id "
-                        "WHERE m.player_id=$1 AND r.status IN ('Ожидание','Игра')", body.player_id)
-                    if active:
-                        raise HTTPException(409, "У вас уже есть активная комната.")
-                if not existing:
-                    await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING", body.player_id)
-                    await conn.execute("INSERT INTO game_room_members(room_id,player_id,player_name) VALUES($1,$2,$3)",
-                                       room_id, body.player_id, body.player_name)
-                    count = await conn.fetchval("SELECT COUNT(*) FROM game_room_members WHERE room_id=$1", room_id)
+                        "WHERE m.player_id=$1 AND r.status='Игра' AND r.id<>$2",
+                        body.player_id, room_id)
+                    if active_game:
+                        raise HTTPException(409, "Вы уже участвуете в другой партии. Сначала завершите её.")
+                    # A stale waiting room from a previous attempt must not prevent
+                    # this player from accepting a friend's invitation.
+                    await conn.execute(
+                        "UPDATE game_rooms r SET status='Завершена' "
+                        "WHERE r.id<>$2 AND r.status='Ожидание' AND EXISTS "
+                        "(SELECT 1 FROM game_room_members m WHERE m.room_id=r.id AND m.player_id=$1)",
+                        body.player_id, room_id)
+                    await conn.execute(
+                        "INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING",
+                        body.player_id)
+                    await conn.execute(
+                        "INSERT INTO game_room_members(room_id,player_id,player_name) VALUES($1,$2,$3)",
+                        room_id, body.player_id, body.player_name)
+                    count = await conn.fetchval(
+                        "SELECT COUNT(*) FROM game_room_members WHERE room_id=$1", room_id)
                     await conn.execute("UPDATE game_rooms SET players=$2 WHERE id=$1", room_id, count)
                     if count == 2:
-                        rows = await conn.fetch("SELECT player_id,player_name FROM game_room_members WHERE room_id=$1 ORDER BY joined_at",
-                                                room_id)
+                        rows = await conn.fetch(
+                            "SELECT player_id,player_name FROM game_room_members WHERE room_id=$1 ORDER BY joined_at",
+                            room_id)
                         order = [r["player_id"] for r in rows]
                         deck = new_deck()
-                        state = {"status": "playing", "order": order, "current_turn": order[0],
-                                 "deck": deck, "players": {r["player_id"]: {"name": r["player_name"],
-                                 "cards": [deck.pop(), deck.pop()], "stood": False} for r in rows},
-                                 "winner": None, "message": "Партия началась"}
+                        state = {
+                            "status": "playing", "order": order, "current_turn": order[0],
+                            "deck": deck,
+                            "players": {r["player_id"]: {
+                                "name": r["player_name"], "cards": [deck.pop(), deck.pop()], "stood": False
+                            } for r in rows},
+                            "winner": None, "message": "Партия началась", "round": 1,
+                            "rematch_ready": [], "settled": False
+                        }
                         await save_game(conn, room_id, state)
                         await conn.execute("UPDATE game_rooms SET status='Игра' WHERE id=$1", room_id)
+
                 state = await load_game(conn, room_id)
-                room = await conn.fetchrow("SELECT * FROM game_rooms WHERE id=$1", room_id)
-                result = {"room": room_dict(room), "game": public_game(state, body.player_id) if state else None}
+                current_room = await conn.fetchrow("SELECT * FROM game_rooms WHERE id=$1", room_id)
+                result = {
+                    "room": room_dict(current_room),
+                    "game": public_game(state, body.player_id) if state else None
+                }
     else:
         room = rooms.get(room_id)
         if not room:
-            raise HTTPException(404, "Комната не найдена")
+            raise HTTPException(404, "Комната не найдена. Проверьте код и попробуйте ещё раз.")
         current = members.setdefault(room_id, [])
-        if not any(p["player_id"] == body.player_id for p in current):
-            active = any(
-                rid != room_id and rooms[rid]["status"] in ("Ожидание", "Игра")
-                and any(m["player_id"] == body.player_id for m in members.get(rid, []))
+        existing = any(p["player_id"] == body.player_id for p in current)
+        if not existing:
+            if room["status"] != "Ожидание":
+                raise HTTPException(409, "Эта комната уже закрыта или игра началась.")
+            if len(current) >= room["max_players"]:
+                raise HTTPException(409, "Комната уже заполнена.")
+            active_game = any(
+                rid != room_id and rooms[rid]["status"] == "Игра" and
+                any(m["player_id"] == body.player_id for m in members.get(rid, []))
                 for rid in rooms
             )
-            if active:
-                raise HTTPException(409, "У вас уже есть активная комната.")
-            if room["status"] != "Ожидание" or len(current) >= 2:
-                raise HTTPException(409, "Комната уже заполнена")
+            if active_game:
+                raise HTTPException(409, "Вы уже участвуете в другой партии. Сначала завершите её.")
+            for rid, old_room in list(rooms.items()):
+                if rid != room_id and old_room["status"] == "Ожидание" and any(
+                    m["player_id"] == body.player_id for m in members.get(rid, [])
+                ):
+                    old_room["status"] = "Завершена"
             player_balances.setdefault(body.player_id, 1000)
             current.append({"player_id": body.player_id, "name": body.player_name})
             room["players"] = len(current)
             if len(current) == 2:
                 order = [p["player_id"] for p in current]
                 deck = new_deck()
-                games[room_id] = {"status": "playing", "order": order, "current_turn": order[0],
-                    "deck": deck, "players": {p["player_id"]: {"name": p["name"],
-                    "cards": [deck.pop(), deck.pop()], "stood": False} for p in current},
-                    "winner": None, "message": "Партия началась"}
+                games[room_id] = {
+                    "status": "playing", "order": order, "current_turn": order[0],
+                    "deck": deck,
+                    "players": {p["player_id"]: {
+                        "name": p["name"], "cards": [deck.pop(), deck.pop()], "stood": False
+                    } for p in current},
+                    "winner": None, "message": "Партия началась", "round": 1,
+                    "rematch_ready": [], "settled": False
+                }
                 room["status"] = "Игра"
         state = games.get(room_id)
         result = {"room": room, "game": public_game(state, body.player_id) if state else None}
+
     await broadcast()
     return result
 
