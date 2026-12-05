@@ -19,6 +19,8 @@ pool: asyncpg.Pool | None = None
 rooms: dict[str, dict] = {}
 members: dict[str, list[dict]] = {}
 games: dict[str, dict] = {}
+player_balances: dict[str, int] = {}
+admin_demo_stats = {"demo_points": 0, "wins": 0}
 subscribers: set[WebSocket] = set()
 
 
@@ -49,6 +51,21 @@ async def lifespan(app: FastAPI):
                     state JSONB NOT NULL
                 )
             """)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS player_balances (
+                    player_id TEXT PRIMARY KEY,
+                    balance BIGINT NOT NULL DEFAULT 1000 CHECK (balance >= 0),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS alaska_admin_demo_stats (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    demo_points BIGINT NOT NULL DEFAULT 0,
+                    wins BIGINT NOT NULL DEFAULT 0
+                )
+            """)
+            await conn.execute("INSERT INTO alaska_admin_demo_stats(id) VALUES(1) ON CONFLICT DO NOTHING")
     yield
     if pool:
         await pool.close()
@@ -173,8 +190,39 @@ async def list_rooms():
     return {"rooms": await get_rooms()}
 
 
+@app.get("/api/profile")
+async def player_profile(player_id: str):
+    if not player_id or len(player_id) > 80:
+        raise HTTPException(400, "Некорректный player_id")
+    if pool:
+        async with pool.acquire() as conn:
+            await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING", player_id)
+            balance = await conn.fetchval("SELECT balance FROM player_balances WHERE player_id=$1", player_id)
+    else:
+        balance = player_balances.setdefault(player_id, 1000)
+    return {"player_id": player_id, "balance": balance, "currency": "DEMO"}
+
+
+
 @app.post("/api/rooms")
 async def create_room(body: RoomCreate):
+    if pool:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", body.player_id)
+                active = await conn.fetchval(
+                    "SELECT COUNT(*) FROM game_room_members m JOIN game_rooms r ON r.id=m.room_id "
+                    "WHERE m.player_id=$1 AND r.status IN ('Ожидание','Игра')", body.player_id)
+                if active:
+                    raise HTTPException(409, "У вас уже есть активная комната. Завершите игру или выйдите из неё.")
+    else:
+        active = any(
+            room_id in rooms and rooms[room_id]["status"] in ("Ожидание", "Игра")
+            and any(m["player_id"] == body.player_id for m in members.get(room_id, []))
+            for room_id in rooms
+        )
+        if active:
+            raise HTTPException(409, "У вас уже есть активная комната. Завершите игру или выйдите из неё.")
     room_id = uuid4().hex[:8].upper()
     created_at = datetime.now(timezone.utc)
     room = {"id": room_id, "title": body.title, "mode": body.mode, "players": 1,
@@ -182,12 +230,14 @@ async def create_room(body: RoomCreate):
     if pool:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING", body.player_id)
                 await conn.execute("INSERT INTO game_rooms(id,title,mode,players,max_players,status,created_at) "
                                    "VALUES($1,$2,$3,1,2,'Ожидание',$4)",
                                    room_id, body.title, body.mode, created_at)
                 await conn.execute("INSERT INTO game_room_members(room_id,player_id,player_name) VALUES($1,$2,$3)",
                                    room_id, body.player_id, body.player_name)
     else:
+        player_balances.setdefault(body.player_id, 1000)
         rooms[room_id] = room
         members[room_id] = [{"player_id": body.player_id, "name": body.player_name}]
     await broadcast()
@@ -209,6 +259,13 @@ async def join_room(room_id: str, body: JoinRoom):
                 if not existing and row["players"] >= 2:
                     raise HTTPException(409, "Комната уже заполнена")
                 if not existing:
+                    active = await conn.fetchval(
+                        "SELECT COUNT(*) FROM game_room_members m JOIN game_rooms r ON r.id=m.room_id "
+                        "WHERE m.player_id=$1 AND r.status IN ('Ожидание','Игра')", body.player_id)
+                    if active:
+                        raise HTTPException(409, "У вас уже есть активная комната.")
+                if not existing:
+                    await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING", body.player_id)
                     await conn.execute("INSERT INTO game_room_members(room_id,player_id,player_name) VALUES($1,$2,$3)",
                                        room_id, body.player_id, body.player_name)
                     count = await conn.fetchval("SELECT COUNT(*) FROM game_room_members WHERE room_id=$1", room_id)
@@ -233,8 +290,16 @@ async def join_room(room_id: str, body: JoinRoom):
             raise HTTPException(404, "Комната не найдена")
         current = members.setdefault(room_id, [])
         if not any(p["player_id"] == body.player_id for p in current):
+            active = any(
+                rid != room_id and rooms[rid]["status"] in ("Ожидание", "Игра")
+                and any(m["player_id"] == body.player_id for m in members.get(rid, []))
+                for rid in rooms
+            )
+            if active:
+                raise HTTPException(409, "У вас уже есть активная комната.")
             if room["status"] != "Ожидание" or len(current) >= 2:
                 raise HTTPException(409, "Комната уже заполнена")
+            player_balances.setdefault(body.player_id, 1000)
             current.append({"player_id": body.player_id, "name": body.player_name})
             room["players"] = len(current)
             if len(current) == 2:
@@ -302,6 +367,14 @@ async def game_action(room_id: str, body: GameAction):
                         state["winner"] = winners[0] if len(winners) == 1 else None
                         state["message"] = "Победитель: " + state["players"][winners[0]]["name"] if len(winners) == 1 else "Ничья."
                     await conn.execute("UPDATE game_rooms SET status='Завершена' WHERE id=$1", room_id)
+                    if state.get("winner") and not state.get("settled"):
+                        winner_id = state["winner"]
+                        loser_id = next(pid for pid in state["order"] if pid != winner_id)
+                        await conn.execute("UPDATE player_balances SET balance=balance+100, updated_at=NOW() WHERE player_id=$1", winner_id)
+                        await conn.execute("UPDATE player_balances SET balance=GREATEST(0,balance-100), updated_at=NOW() WHERE player_id=$1", loser_id)
+                        await conn.execute("UPDATE alaska_admin_demo_stats SET demo_points=demo_points+10, wins=wins+1 WHERE id=1")
+                        state["settled"] = True
+                    await save_game(conn, room_id, state)
                 else:
                     next_pid = next((pid for pid in state["order"] if pid in active and
                                      state["order"].index(pid) > state["order"].index(body.player_id)), active[0])
@@ -333,6 +406,14 @@ async def game_action(room_id: str, body: GameAction):
             state["winner"] = winners[0] if len(winners) == 1 else None
             state["message"] = ("Победитель: " + state["players"][winners[0]]["name"]) if len(winners) == 1 else "Ничья."
             rooms[room_id]["status"] = "Завершена"
+            if state.get("winner") and not state.get("settled"):
+                winner_id = state["winner"]
+                loser_id = next(pid for pid in state["order"] if pid != winner_id)
+                player_balances[winner_id] = player_balances.get(winner_id, 1000) + 100
+                player_balances[loser_id] = max(0, player_balances.get(loser_id, 1000) - 100)
+                admin_demo_stats["demo_points"] += 10
+                admin_demo_stats["wins"] += 1
+                state["settled"] = True
         else:
             state["current_turn"] = next((pid for pid in state["order"] if pid in active and
                 state["order"].index(pid) > state["order"].index(body.player_id)), active[0])
@@ -347,6 +428,38 @@ def require_admin(x_admin_password: str | None = Header(default=None)):
         raise HTTPException(503, "Администратор не настроен: добавьте ADMIN_PASSWORD в Railway Variables")
     if not x_admin_password or not secrets.compare_digest(x_admin_password, ADMIN_PASSWORD):
         raise HTTPException(401, "Неверный пароль администратора")
+
+
+@app.get("/api/admin/stats")
+async def admin_demo_stats(_: None = Depends(require_admin)):
+    if pool:
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT demo_points,wins FROM alaska_admin_demo_stats WHERE id=1")
+            total = await conn.fetchval("SELECT COUNT(*) FROM player_balances")
+        return {"demo_points": row["demo_points"] if row else 0, "wins": row["wins"] if row else 0,
+                "players": total, "note": "Условная статистика; очки не переводятся игрокам и не имеют стоимости."}
+    return {**admin_demo_stats, "players": len(player_balances),
+            "note": "Условная статистика; очки не переводятся игрокам и не имеют стоимости."}
+
+
+class AdminBalanceAdjust(BaseModel):
+    player_id: str = Field(min_length=8, max_length=80)
+    amount: int = Field(ge=-1000000, le=1000000)
+
+
+@app.post("/api/admin/balance")
+async def admin_adjust_balance(body: AdminBalanceAdjust, _: None = Depends(require_admin)):
+    if pool:
+        async with pool.acquire() as conn:
+            await conn.execute("INSERT INTO player_balances(player_id,balance) VALUES($1,1000) ON CONFLICT DO NOTHING", body.player_id)
+            await conn.execute("UPDATE player_balances SET balance=GREATEST(0,balance+$2), updated_at=NOW() WHERE player_id=$1",
+                               body.player_id, body.amount)
+            balance = await conn.fetchval("SELECT balance FROM player_balances WHERE player_id=$1", body.player_id)
+    else:
+        player_balances.setdefault(body.player_id, 1000)
+        player_balances[body.player_id] = max(0, player_balances[body.player_id] + body.amount)
+        balance = player_balances[body.player_id]
+    return {"ok": True, "player_id": body.player_id, "balance": balance}
 
 
 @app.get("/api/admin/rooms")
