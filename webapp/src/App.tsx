@@ -28,7 +28,10 @@ function getPlayerId() {
 export default function App() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [name, setName] = useState('Игрок');
-  const [points] = useState(1000);
+  const [points, setPoints] = useState(1000);
+  const [adminStats, setAdminStats] = useState<{demo_points:number; wins:number; players:number} | null>(null);
+  const [adjustPlayerId, setAdjustPlayerId] = useState('');
+  const [adjustAmount, setAdjustAmount] = useState('100');
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
@@ -57,6 +60,7 @@ export default function App() {
     tg?.expand();
     const user = tg?.initDataUnsafe?.user;
     if (user?.first_name) setName(user.first_name);
+    request('/api/profile?player_id=' + encodeURIComponent(getPlayerId())).then(data => setPoints(data.balance ?? 1000)).catch(() => {});
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
     let stopped = false;
@@ -87,6 +91,7 @@ export default function App() {
         if (stopped) return;
         setWaiting(Boolean(data.waiting || !data.game));
         if (data.game) setGame(data.game);
+        request('/api/profile?player_id=' + encodeURIComponent(playerId)).then(profile => setPoints(profile.balance ?? 1000)).catch(() => {});
       } catch (e: any) {
         if (!stopped) setError('Не удалось обновить партию: ' + e.message);
       }
@@ -155,10 +160,29 @@ export default function App() {
     try {
       const data = await request('/api/admin/rooms', { headers: { 'X-Admin-Password': password } });
       setAdminRooms(data.rooms || []);
+      const stats = await request('/api/admin/stats', { headers: { 'X-Admin-Password': password } });
+      setAdminStats(stats);
       setAdminReady(true);
     } catch (e: any) {
       setAdminReady(false);
       setError('Не удалось открыть админ-панель: ' + e.message);
+    } finally { setAdminBusy(false); }
+  }
+
+  async function adjustBalanceAdmin() {
+    if (!adjustPlayerId.trim() || !adjustAmount.trim()) return;
+    setAdminBusy(true);
+    setError('');
+    try {
+      await request('/api/admin/balance', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Password': adminPassword },
+        body: JSON.stringify({ player_id: adjustPlayerId.trim(), amount: Number(adjustAmount) })
+      });
+      setError('Баланс игрока обновлён.');
+      const stats = await request('/api/admin/stats', { headers: { 'X-Admin-Password': adminPassword } });
+      setAdminStats(stats);
+    } catch (e: any) {
+      setError('Не удалось изменить баланс: ' + e.message);
     } finally { setAdminBusy(false); }
   }
 
@@ -215,17 +239,29 @@ export default function App() {
 
     <div className="admin-entry"><button className="admin-toggle" onClick={() => setAdminOpen(v => !v)}>⚙ Панель администратора</button></div>
     {adminOpen && <section className="admin-panel">
-      <div className="eyebrow">ADMINISTRATION</div><h2>Управление комнатами</h2>
+      <div className="eyebrow">ADMINISTRATION</div><h2>Управление ALASKA 21</h2>
+      {adminReady && <div className="admin-stats">
+        <b>Демо-статистика администратора</b>
+        <span>Условные начисления: ✦ {adminStats?.demo_points ?? 0}</span>
+        <span>Побед: {adminStats?.wins ?? 0} · Игроков: {adminStats?.players ?? 0}</span>
+        <small>Это только статистический показатель, не переводится с балансов игроков и не имеет денежной стоимости.</small>
+      </div>}
       {!adminReady ? <div className="admin-login">
         <input type="password" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} placeholder="Пароль администратора" />
         <button className="primary" disabled={!adminPassword || adminBusy} onClick={() => loadAdminRooms()}>Войти</button>
       </div> : <>
         <div className="admin-toolbar"><span>{adminRooms.length} комнат в базе</span><button className="admin-refresh" disabled={adminBusy} onClick={() => loadAdminRooms()}>Обновить</button></div>
+        <div className="admin-balance-tools">
+          <b>Изменить демо-баланс игрока</b>
+          <input value={adjustPlayerId} onChange={e => setAdjustPlayerId(e.target.value)} placeholder="ID игрока" />
+          <input type="number" value={adjustAmount} onChange={e => setAdjustAmount(e.target.value)} placeholder="Изменение (+/-)" />
+          <button className="primary" disabled={adminBusy || !adjustPlayerId.trim() || !adjustAmount.trim()} onClick={adjustBalanceAdmin}>Применить</button>
+        </div>
         {adminRooms.length ? adminRooms.map(room => <div className="admin-room" key={room.id}>
           <div><b>{room.title}</b><small>#{room.id} · {room.players}/{room.max_players} · {room.status}</small></div>
           <button className="delete-room" disabled={adminBusy} onClick={() => deleteRoomAdmin(room)}>Удалить</button>
         </div>) : <div className="empty">Комнат пока нет.</div>}
-        <button className="admin-logout" onClick={() => { setAdminReady(false); setAdminPassword(''); setAdminRooms([]); }}>Выйти из админ-панели</button>
+        <button className="admin-logout" onClick={() => { setAdminReady(false); setAdminPassword(''); setAdminRooms([]); setAdminStats(null); }}>Выйти из админ-панели</button>
       </>}
     </section>}
     <section className="welcome"><div className="eyebrow">WELCOME BACK</div><h1>Привет, {name}</h1><p>Твоя следующая партия начинается здесь.</p></section>
