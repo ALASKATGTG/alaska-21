@@ -360,7 +360,7 @@ async def admin_list_rooms(_: None = Depends(require_admin)):
 
 
 @app.delete("/api/admin/rooms/{room_id}")
-async def admin_delete_room(room_id: str, _: None = __import__("fastapi").Depends(require_admin)):
+async def admin_delete_room(room_id: str, _: None = Depends(require_admin)):
     if pool:
         async with pool.acquire() as conn:
             result = await conn.execute("DELETE FROM game_rooms WHERE id=$1", room_id)
