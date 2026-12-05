@@ -5,3 +5,10 @@ button:disabled{opacity:.55;cursor:not-allowed}.back-button{margin:28px 0 14px;b
 
 
 .admin-entry{display:flex;justify-content:flex-end;margin-top:18px}.admin-toggle,.admin-refresh,.admin-logout{border:1px solid #66303c;border-radius:8px;background:#211016;color:#e8a1ac;padding:9px 12px;font-size:10px}.admin-panel{margin-top:12px;padding:17px;border:1px solid #713342;border-radius:14px;background:linear-gradient(145deg,#241017,#160c10)}.admin-panel h2{font-size:18px;margin:7px 0 15px}.admin-login{display:flex;gap:8px}.admin-login input{min-width:0;flex:1;background:#10090b;border:1px solid #57303a;border-radius:8px;color:#fff;padding:11px;font-size:12px}.admin-login .primary{margin:0}.admin-toolbar{display:flex;justify-content:space-between;align-items:center;color:#ad9299;font-size:10px;margin-bottom:10px}.admin-room{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid #40232c}.admin-room div{min-width:0}.admin-room b,.admin-room small{display:block}.admin-room b{font-size:11px}.admin-room small{font-size:9px;color:#a38b91;margin-top:4px}.delete-room{border:1px solid #8a3547;border-radius:7px;background:#4a1724;color:#ffb1bd;padding:7px 10px;font-size:10px;white-space:nowrap}.admin-logout{margin-top:12px;width:100%}.admin-refresh:disabled,.delete-room:disabled{opacity:.5}
+
+
+.admin-stats,.admin-balance-tools{display:grid;gap:8px;padding:14px;margin:12px 0;border:1px solid #3b2528;border-radius:14px;background:#171214}
+.admin-stats b,.admin-balance-tools b{color:#f0e5e5}
+.admin-stats span,.admin-stats small{color:#b7a8aa;font-size:13px}
+.admin-balance-tools input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #493237;border-radius:10px;background:#0d0b0c;color:#fff;font:inherit}
+.admin-balance-tools .primary{width:100%}
