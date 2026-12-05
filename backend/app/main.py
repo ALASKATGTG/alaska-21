@@ -95,6 +95,10 @@ class GameAction(BaseModel):
     action: str
 
 
+class RematchRequest(BaseModel):
+    player_id: str = Field(min_length=8, max_length=80)
+
+
 def room_dict(row) -> dict:
     created_at = row["created_at"]
     return {"id": row["id"], "title": row["title"], "mode": row["mode"],
@@ -165,7 +169,8 @@ def public_game(state: dict, player_id: str) -> dict:
                         "stood": p["stood"], "is_you": own})
     return {"status": state["status"], "players": players,
             "current_turn": state["current_turn"], "your_turn": state["current_turn"] == player_id,
-            "winner": state.get("winner"), "message": state.get("message", "")}
+            "winner": state.get("winner"), "message": state.get("message", ""),
+            "rematch_ready": state.get("rematch_ready", []), "round": state.get("round", 1)}
 
 
 async def broadcast():
@@ -427,6 +432,61 @@ async def game_action(room_id: str, body: GameAction):
             state["message"] = "Ход игрока " + state["players"][state["current_turn"]]["name"]
     await broadcast()
     return {"game": public_game(state, body.player_id)}
+
+
+@app.post("/api/rooms/{room_id}/rematch")
+async def request_rematch(room_id: str, body: RematchRequest):
+    if pool:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                state = await load_game(conn, room_id)
+                if not state:
+                    raise HTTPException(404, "Партия не найдена")
+                if body.player_id not in state["order"]:
+                    raise HTTPException(403, "Вы не участник этой комнаты")
+                if state["status"] != "finished":
+                    raise HTTPException(409, "Текущая партия ещё не завершена")
+                ready = set(state.get("rematch_ready", []))
+                ready.add(body.player_id)
+                if len(ready) == 2:
+                    deck = new_deck()
+                    for pid in state["order"]:
+                        state["players"][pid]["cards"] = [deck.pop(), deck.pop()]
+                        state["players"][pid]["stood"] = False
+                    state.update({"status": "playing", "deck": deck, "current_turn": state["order"][0],
+                                  "winner": None, "message": "Новый раунд начался",
+                                  "rematch_ready": [], "round": state.get("round", 1) + 1,
+                                  "settled": False})
+                    await conn.execute("UPDATE game_rooms SET status='Игра' WHERE id=$1", room_id)
+                else:
+                    state["rematch_ready"] = list(ready)
+                await save_game(conn, room_id, state)
+                result = public_game(state, body.player_id)
+    else:
+        state = games.get(room_id)
+        if not state:
+            raise HTTPException(404, "Партия не найдена")
+        if body.player_id not in state["order"]:
+            raise HTTPException(403, "Вы не участник этой комнаты")
+        if state["status"] != "finished":
+            raise HTTPException(409, "Текущая партия ещё не завершена")
+        ready = set(state.get("rematch_ready", []))
+        ready.add(body.player_id)
+        if len(ready) == 2:
+            deck = new_deck()
+            for pid in state["order"]:
+                state["players"][pid]["cards"] = [deck.pop(), deck.pop()]
+                state["players"][pid]["stood"] = False
+            state.update({"status": "playing", "deck": deck, "current_turn": state["order"][0],
+                          "winner": None, "message": "Новый раунд начался",
+                          "rematch_ready": [], "round": state.get("round", 1) + 1,
+                          "settled": False})
+            rooms[room_id]["status"] = "Игра"
+        else:
+            state["rematch_ready"] = list(ready)
+        result = public_game(state, body.player_id)
+    await broadcast()
+    return {"game": result}
 
 
 
