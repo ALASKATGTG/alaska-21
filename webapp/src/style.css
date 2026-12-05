@@ -16,3 +16,11 @@ button:disabled{opacity:.55;cursor:not-allowed}.back-button{margin:28px 0 14px;b
 .rematch-panel{display:grid;gap:10px;margin-top:16px;padding:14px;border:1px solid #493237;border-radius:14px;background:#171214;text-align:center}
 .rematch-panel p{margin:0;color:#cbbfc1;font-size:13px}
 .player-id{display:block;margin-top:8px;color:#8f8587;font-size:11px;overflow-wrap:anywhere}
+
+.join-code-panel{margin:18px 0;padding:16px;border:1px solid #493237;border-radius:16px;background:linear-gradient(145deg,#1b1416,#100d0e)}
+.join-code-panel h2{margin:6px 0;font-size:19px;color:#f4eeee}
+.join-code-panel p{margin:0 0 12px;color:#a99b9e;font-size:13px}
+.join-code-controls{display:flex;gap:8px;align-items:stretch}
+.join-code-controls input{min-width:0;flex:1;padding:12px;border:1px solid #493237;border-radius:10px;background:#0b090a;color:#fff;font:inherit;letter-spacing:1px;text-transform:uppercase}
+.join-code-controls .join{flex:0 0 auto;padding:0 14px}
+@media(max-width:420px){.join-code-controls{flex-direction:column}.join-code-controls .join{min-height:44px}}
