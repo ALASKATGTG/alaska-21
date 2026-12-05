@@ -3,16 +3,18 @@ from __future__ import annotations
 import json
 import os
 import random
+import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import asyncpg
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 pool: asyncpg.Pool | None = None
 rooms: dict[str, dict] = {}
 members: dict[str, list[dict]] = {}
@@ -337,6 +339,41 @@ async def game_action(room_id: str, body: GameAction):
             state["message"] = "Ход игрока " + state["players"][state["current_turn"]]["name"]
     await broadcast()
     return {"game": public_game(state, body.player_id)}
+
+
+
+def require_admin(x_admin_password: str | None = Header(default=None)):
+    if not ADMIN_PASSWORD:
+        raise HTTPException(503, "Администратор не настроен: добавьте ADMIN_PASSWORD в Railway Variables")
+    if not x_admin_password or not secrets.compare_digest(x_admin_password, ADMIN_PASSWORD):
+        raise HTTPException(401, "Неверный пароль администратора")
+
+
+@app.get("/api/admin/rooms")
+async def admin_list_rooms(_: None = __import__("fastapi").Depends(require_admin)):
+    if pool:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT id,title,mode,players,max_players,status,created_at "
+                                    "FROM game_rooms ORDER BY created_at DESC LIMIT 200")
+        return {"rooms": [room_dict(row) for row in rows]}
+    return {"rooms": sorted(rooms.values(), key=lambda r: r["created_at"], reverse=True)[:200]}
+
+
+@app.delete("/api/admin/rooms/{room_id}")
+async def admin_delete_room(room_id: str, _: None = __import__("fastapi").Depends(require_admin)):
+    if pool:
+        async with pool.acquire() as conn:
+            result = await conn.execute("DELETE FROM game_rooms WHERE id=$1", room_id)
+        if result.endswith(" 0"):
+            raise HTTPException(404, "Комната не найдена")
+    else:
+        if room_id not in rooms:
+            raise HTTPException(404, "Комната не найдена")
+        rooms.pop(room_id, None)
+        members.pop(room_id, None)
+        games.pop(room_id, None)
+    await broadcast()
+    return {"ok": True, "deleted": room_id}
 
 
 @app.websocket("/ws/rooms")
