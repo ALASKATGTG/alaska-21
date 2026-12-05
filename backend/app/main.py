@@ -461,6 +461,7 @@ async def request_rematch(room_id: str, body: RematchRequest):
                     await conn.execute("UPDATE game_rooms SET status='Игра' WHERE id=$1", room_id)
                 else:
                     state["rematch_ready"] = list(ready)
+                    await conn.execute("UPDATE game_rooms SET status='Игра' WHERE id=$1", room_id)
                 await save_game(conn, room_id, state)
                 result = public_game(state, body.player_id)
     else:
@@ -485,9 +486,38 @@ async def request_rematch(room_id: str, body: RematchRequest):
             rooms[room_id]["status"] = "Игра"
         else:
             state["rematch_ready"] = list(ready)
+            rooms[room_id]["status"] = "Игра"
         result = public_game(state, body.player_id)
     await broadcast()
     return {"game": result}
+
+
+@app.post("/api/rooms/{room_id}/leave")
+async def leave_room(room_id: str, body: RematchRequest):
+    if pool:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                member = await conn.fetchrow("SELECT player_id FROM game_room_members WHERE room_id=$1 AND player_id=$2", room_id, body.player_id)
+                if not member:
+                    raise HTTPException(404, "Вы не состоите в этой комнате")
+                state = await load_game(conn, room_id)
+                if state and state.get("status") == "playing":
+                    state["status"] = "finished"
+                    state["winner"] = None
+                    state["message"] = "Игрок покинул стол. Раунд завершён без изменения баланса."
+                    await save_game(conn, room_id, state)
+                await conn.execute("UPDATE game_rooms SET status='Завершена' WHERE id=$1", room_id)
+    else:
+        if room_id not in rooms or not any(m["player_id"] == body.player_id for m in members.get(room_id, [])):
+            raise HTTPException(404, "Вы не состоите в этой комнате")
+        state = games.get(room_id)
+        if state and state.get("status") == "playing":
+            state["status"] = "finished"
+            state["winner"] = None
+            state["message"] = "Игрок покинул стол. Раунд завершён без изменения баланса."
+        rooms[room_id]["status"] = "Завершена"
+    await broadcast()
+    return {"ok": True}
 
 
 
