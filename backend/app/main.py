@@ -117,8 +117,9 @@ async def get_rooms() -> list[dict]:
 
 
 def new_deck() -> list[str]:
+    # 36-card deck: six through ace in all four suits.
     deck = [f"{rank}{suit}" for suit in ["♠", "♥", "♦", "♣"]
-            for rank in ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"]]
+            for rank in ["6", "7", "8", "9", "10", "J", "Q", "K", "A"]]
     random.shuffle(deck)
     return deck
 
@@ -395,6 +396,8 @@ async def game_action(room_id: str, body: GameAction):
     if pool:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                # Lock the saved game row so two rapid taps cannot overwrite each other.
+                await conn.fetchrow("SELECT room_id FROM game_room_games WHERE room_id=$1 FOR UPDATE", room_id)
                 state = await load_game(conn, room_id)
                 if not state:
                     raise HTTPException(409, "Партия ещё не началась")
