@@ -20,7 +20,7 @@ rooms: dict[str, dict] = {}
 members: dict[str, list[dict]] = {}
 games: dict[str, dict] = {}
 player_balances: dict[str, int] = {}
-admin_demo_stats = {"demo_points": 0, "wins": 0}
+admin_demo_totals = {"demo_points": 0, "wins": 0}
 subscribers: set[WebSocket] = set()
 
 
@@ -411,8 +411,8 @@ async def game_action(room_id: str, body: GameAction):
                 loser_id = next(pid for pid in state["order"] if pid != winner_id)
                 player_balances[winner_id] = player_balances.get(winner_id, 1000) + 100
                 player_balances[loser_id] = max(0, player_balances.get(loser_id, 1000) - 100)
-                admin_demo_stats["demo_points"] += 10
-                admin_demo_stats["wins"] += 1
+                admin_demo_totals["demo_points"] += 10
+                admin_demo_totals["wins"] += 1
                 state["settled"] = True
         else:
             state["current_turn"] = next((pid for pid in state["order"] if pid in active and
@@ -438,7 +438,7 @@ async def admin_demo_stats(_: None = Depends(require_admin)):
             total = await conn.fetchval("SELECT COUNT(*) FROM player_balances")
         return {"demo_points": row["demo_points"] if row else 0, "wins": row["wins"] if row else 0,
                 "players": total, "note": "Условная статистика; очки не переводятся игрокам и не имеют стоимости."}
-    return {**admin_demo_stats, "players": len(player_balances),
+    return {**admin_demo_totals, "players": len(player_balances),
             "note": "Условная статистика; очки не переводятся игрокам и не имеют стоимости."}
 
 
