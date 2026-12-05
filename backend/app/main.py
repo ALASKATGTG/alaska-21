@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import asyncpg
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -350,7 +350,7 @@ def require_admin(x_admin_password: str | None = Header(default=None)):
 
 
 @app.get("/api/admin/rooms")
-async def admin_list_rooms(_: None = __import__("fastapi").Depends(require_admin)):
+async def admin_list_rooms(_: None = Depends(require_admin)):
     if pool:
         async with pool.acquire() as conn:
             rows = await conn.fetch("SELECT id,title,mode,players,max_players,status,created_at "
