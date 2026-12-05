@@ -18,6 +18,8 @@ type Room = { id: string; title: string; mode: string; players: number; max_play
 type GamePlayer = { player_id: string; name: string; cards: string[]; card_count: number; score: number | null; stood: boolean; is_you: boolean };
 type Game = { status: string; players: GamePlayer[]; current_turn: string | null; your_turn: boolean; winner: string | null; message: string };
 function getPlayerId() {
+  const telegramId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+  if (telegramId) return 'tg_' + telegramId;
   let id = localStorage.getItem('alaska21_player_id');
   if (!id) {
     id = window.crypto?.randomUUID?.() || ('p_' + Math.random().toString(36).slice(2) + Date.now().toString(36));
