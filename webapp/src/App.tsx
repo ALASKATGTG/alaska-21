@@ -16,7 +16,7 @@ const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\
 const WS = API.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
 type Room = { id: string; title: string; mode: string; players: number; max_players: number; status: string };
 type GamePlayer = { player_id: string; name: string; cards: string[]; card_count: number; score: number | null; stood: boolean; is_you: boolean };
-type Game = { status: string; players: GamePlayer[]; current_turn: string | null; your_turn: boolean; winner: string | null; message: string };
+type Game = { status: string; players: GamePlayer[]; current_turn: string | null; your_turn: boolean; winner: string | null; message: string; rematch_ready?: string[]; round?: number };
 function getPlayerId() {
   const telegramId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
   if (telegramId) return 'tg_' + telegramId;
@@ -141,6 +141,20 @@ export default function App() {
     }
   }
 
+  async function requestRematch() {
+    if (!activeRoom) return;
+    setError('');
+    try {
+      const data = await request('/api/rooms/' + activeRoom.id + '/rematch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ player_id: playerId })
+      });
+      setGame(data.game);
+    } catch (e: any) {
+      setError('Не удалось начать новый раунд: ' + e.message);
+    }
+  }
+
   async function act(action: 'hit' | 'stand') {
     if (!activeRoom || !game?.your_turn) return;
     setError('');
@@ -219,7 +233,7 @@ export default function App() {
       <header className="top"><div className="brand"><span className="mark">A</span><div><b>ALASKA <i>21</i></b><small>MULTIPLAYER CARD CLUB</small></div></div><div className="balance"><small>БЕСПЛАТНАЯ ИГРА</small><strong>✦ ДЕМО</strong></div></header>
       <button className="back-button" onClick={leaveTable}>← Выйти к комнатам</button>
       <section className="table-panel">
-        <div className="eyebrow">ИГРОВОЙ СТОЛ · {activeRoom.id}</div>
+        <div className="eyebrow">ИГРОВОЙ СТОЛ · {activeRoom.id} · РАУНД {game?.round ?? 1}</div>
         <h1>{activeRoom.title}</h1>
         {waiting || !game ? <div className="waiting-panel"><div className="waiting-spinner">♠</div><h2>Ожидаем второго игрока</h2><p>Отправь другу ссылку на мини-приложение. Когда он войдёт в эту комнату, партия начнётся автоматически.</p><div className="room-code">КОД КОМНАТЫ <b>{activeRoom.id}</b></div></div> : <>
           <div className="game-status">{game.status === 'playing' ? (game.your_turn ? 'ВАШ ХОД' : 'ХОД СОПЕРНИКА') : 'ПАРТИЯ ЗАВЕРШЕНА'}</div>
@@ -227,7 +241,10 @@ export default function App() {
           <div className="table-divider"><span>ALASKA 21</span></div>
           <div className="player-panel you-panel"><div className="player-heading"><b>{me?.name || 'Вы'} · Вы</b><strong>{me?.score ?? 0} очков</strong></div><div className="cards-hand">{(me?.cards || []).map((card, i) => <div className={'playing-card face-card ' + (card.includes('♥') || card.includes('♦') ? 'red-card' : '')} key={i}>{card.slice(0, -1)}<span>{card.slice(-1)}</span></div>)}</div><small>{me?.stood ? 'Вы завершили ход' : 'Ваши карты'}</small></div>
           {game.message && <div className="game-message">{game.message}</div>}
-          {game.status === 'playing' ? <div className="game-actions"><button className="primary" disabled={!game.your_turn || me?.stood} onClick={() => act('hit')}>Взять карту</button><button className="secondary-action" disabled={!game.your_turn || me?.stood} onClick={() => act('stand')}>Хватит</button></div> : <button className="primary replay-button" onClick={leaveTable}>Вернуться к комнатам</button>}
+          {game.status === 'playing' ? <div className="game-actions"><button className="primary" disabled={!game.your_turn || me?.stood} onClick={() => act('hit')}>Взять карту</button><button className="secondary-action" disabled={!game.your_turn || me?.stood} onClick={() => act('stand')}>Хватит</button></div> : <div className="rematch-panel">
+            <p>{game.rematch_ready?.includes(playerId) ? 'Вы готовы. Ожидаем подтверждение соперника…' : 'Хотите сыграть ещё один бесплатный раунд?'}</p>
+            <button className="primary replay-button" disabled={game.rematch_ready?.includes(playerId)} onClick={requestRematch}>{game.rematch_ready?.includes(playerId) ? 'Ожидаем соперника…' : 'Сыграть ещё раз'}</button>
+          </div>}
           <p className="rules-note">Цель — набрать 21 очко или максимально близкое значение, не превышая 21.</p>
         </>}
       </section>
