@@ -35,6 +35,11 @@ export default function App() {
   const [activeRoom, setActiveRoom] = useState<Room | null>(null);
   const [game, setGame] = useState<Game | null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminReady, setAdminReady] = useState(false);
+  const [adminRooms, setAdminRooms] = useState<Room[]>([]);
+  const [adminBusy, setAdminBusy] = useState(false);
   const playerId = getPlayerId();
 
   async function request(path: string, options?: RequestInit) {
@@ -143,6 +148,36 @@ export default function App() {
     }
   }
 
+
+  async function loadAdminRooms(password = adminPassword) {
+    setAdminBusy(true);
+    setError('');
+    try {
+      const data = await request('/api/admin/rooms', { headers: { 'X-Admin-Password': password } });
+      setAdminRooms(data.rooms || []);
+      setAdminReady(true);
+    } catch (e: any) {
+      setAdminReady(false);
+      setError('Не удалось открыть админ-панель: ' + e.message);
+    } finally { setAdminBusy(false); }
+  }
+
+  async function deleteRoomAdmin(room: Room) {
+    if (!window.confirm('Удалить комнату ' + room.id + '? Это действие нельзя отменить.')) return;
+    setAdminBusy(true);
+    setError('');
+    try {
+      await request('/api/admin/rooms/' + room.id, {
+        method: 'DELETE', headers: { 'X-Admin-Password': adminPassword }
+      });
+      setAdminRooms(old => old.filter(item => item.id !== room.id));
+      setRooms(old => old.filter(item => item.id !== room.id));
+      if (activeRoom?.id === room.id) leaveTable();
+    } catch (e: any) {
+      setError('Не удалось удалить комнату: ' + e.message);
+    } finally { setAdminBusy(false); }
+  }
+
   function leaveTable() {
     setActiveRoom(null);
     setGame(null);
@@ -177,6 +212,22 @@ export default function App() {
 
   return <main className="shell">
     <header className="top"><div className="brand"><span className="mark">A</span><div><b>ALASKA <i>21</i></b><small>MULTIPLAYER CARD CLUB</small></div></div><div className="balance"><small>ДЕМО-БАЛАНС</small><strong>✦ {points.toLocaleString('ru-RU')}</strong></div></header>
+
+    <div className="admin-entry"><button className="admin-toggle" onClick={() => setAdminOpen(v => !v)}>⚙ Панель администратора</button></div>
+    {adminOpen && <section className="admin-panel">
+      <div className="eyebrow">ADMINISTRATION</div><h2>Управление комнатами</h2>
+      {!adminReady ? <div className="admin-login">
+        <input type="password" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} placeholder="Пароль администратора" />
+        <button className="primary" disabled={!adminPassword || adminBusy} onClick={() => loadAdminRooms()}>Войти</button>
+      </div> : <>
+        <div className="admin-toolbar"><span>{adminRooms.length} комнат в базе</span><button className="admin-refresh" disabled={adminBusy} onClick={() => loadAdminRooms()}>Обновить</button></div>
+        {adminRooms.length ? adminRooms.map(room => <div className="admin-room" key={room.id}>
+          <div><b>{room.title}</b><small>#{room.id} · {room.players}/{room.max_players} · {room.status}</small></div>
+          <button className="delete-room" disabled={adminBusy} onClick={() => deleteRoomAdmin(room)}>Удалить</button>
+        </div>) : <div className="empty">Комнат пока нет.</div>}
+        <button className="admin-logout" onClick={() => { setAdminReady(false); setAdminPassword(''); setAdminRooms([]); }}>Выйти из админ-панели</button>
+      </>}
+    </section>}
     <section className="welcome"><div className="eyebrow">WELCOME BACK</div><h1>Привет, {name}</h1><p>Твоя следующая партия начинается здесь.</p></section>
     <section className="hero"><div className="hero-copy"><span className="pill">36 КАРТ · 2 ИГРОКА</span><h2>Проверь свою<br/><em>интуицию.</em></h2><p>Набери 21 очко. Не больше.</p><button type="button" className="primary" disabled={creating} onClick={() => createRoom('classic')}>{creating ? 'Создаём…' : 'Создать игру'} <span>↗</span></button></div><div className="cards" aria-hidden="true"><div className="playing-card card-back">A<span>♠</span></div><div className="playing-card card-front">K<span>♥</span></div></div></section>
     <section className="section-head"><div><div className="eyebrow">LIVE TABLES</div><h2>Быстрые комнаты</h2></div><span className="live"><i/> LIVE</span></section>
